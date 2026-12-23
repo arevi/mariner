@@ -166,7 +166,7 @@ catalogs:
   default:
     hono:
       specifier: ^4
-      version: 4.13.16
+      version: 4.13.26
     typescript:
       specifier: ^7.0.2
       version: 7.0.2
@@ -241,7 +241,7 @@ importers:
         version: 0.45.4
       hono:
         specifier: 'catalog:'
-        version: 4.13.16
+        version: 4.13.26
       lucide-react:
         specifier: ^1.67.0
         version: 1.67.0(@types/react@19.3.0)(react@19.3.1)
@@ -2258,8 +2258,8 @@ packages:
   graceful-fs@4.2.11:
     resolution: {integrity: sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==}
 
-  hono@4.13.16:
-    resolution: {integrity: sha512-AOLOEhvrV+iH92xXCnFr/5+3KjPKcI3xP63XJtX5spAnkznPdHijlIsUTpi7/9EhWqrTCekw5c5zh1K+YsVw7A==}
+  hono@4.13.26:
+    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
   human-signals@2.1.0:
@@ -4587,7 +4587,7 @@ snapshots:
 
   graceful-fs@4.2.11: {}
 
-  hono@4.13.16: {}
+  hono@4.13.26: {}
 
   human-signals@2.1.0: {}
 
