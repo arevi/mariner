@@ -1,8 +1,10 @@
 import { VesselMap } from '@/components/map/vessel-map';
+import { SnapshotNotice } from '@/components/snapshot-notice';
 
 export default function App() {
   return (
     <div className="relative h-dvh w-screen overflow-hidden">
+      <SnapshotNotice />
       {import.meta.env.VITE_MAPBOX_TOKEN ? (
         <VesselMap />
       ) : (
