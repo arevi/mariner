@@ -1,6 +1,6 @@
 # Mariner
 
-Mariner is an open-source vessel tracking application built on Cloudflare Workers, R2, and D1. It collects [AISStream](https://aisstream.io) data during scheduled listening windows and displays hourly vessel snapshots on an interactive Mapbox map.
+Mariner is an open-source vessel tracking application built on Cloudflare Workers, R2, and D1. It collects [Open Waters AIS](https://openwaters.io/ais/) data during scheduled listening windows and displays hourly vessel snapshots on an interactive Mapbox map.
 
 ## Features
 
@@ -14,14 +14,14 @@ Mariner is an open-source vessel tracking application built on Cloudflare Worker
 
 By default, ingestion starts at the top of each hour (UTC), listens for 600 seconds, then publishes a snapshot. The browser checks for new snapshots every minute. This is periodic tracking rather than a continuous live feed.
 
-Positions carry forward between runs and expire after 24 hours during a successful ingest run. D1 metadata is pruned after 30 days without sightings. The snapshot update time indicates when publication finished; each vessel has its own position timestamp. D1's last-seen timestamp can lag because unchanged records are refreshed at most about every six hours.
+Positions carry forward between runs and never expire, so each vessel keeps its last known position. D1 metadata is not pruned. The snapshot update time indicates when publication finished; each vessel has its own position timestamp. D1's last-seen timestamp can lag because unchanged records are refreshed at most about every seven days.
 
-Coverage and available fields depend on messages received from AISStream during the listening windows. Name search and historical tracks are not implemented. Markers are thinned at low zoom levels to keep the map responsive; zoom in to see more vessels.
+Coverage and available fields depend on messages received from Open Waters AIS during the listening windows. Name search and historical tracks are not implemented. Markers are thinned at low zoom levels to keep the map responsive; zoom in to see more vessels.
 
 ## Prerequisites
 
 - **Node.js 24** and **pnpm**. See the [pnpm installation instructions](https://pnpm.io/installation).
-- An [AISStream account and API key](https://aisstream.io) for ingestion.
+- An [Open Waters AIS token](https://openwaters.io/ais/pricing/) without an area cap, which worldwide ingestion requires.
 - A [Mapbox account and public access token](https://console.mapbox.com/) for the map.
 - For deployment: a Cloudflare account with R2 enabled and the **Workers Paid** plan. Local D1 and R2 storage is emulated; production resources are not required for local development.
 
@@ -35,7 +35,7 @@ cp apps/ingest/.dev.vars.example apps/ingest/.dev.vars
 cp apps/web/.env.example apps/web/.env
 ```
 
-Set `AISSTREAM_API_KEY` in `apps/ingest/.dev.vars` and `VITE_MAPBOX_TOKEN` in `apps/web/.env`. Leave `VITE_POSTHOG_KEY` empty unless you want analytics. Initialize local D1 and start both services:
+Set `OPENWATERS_API_KEY` and `OPENWATERS_CONTACT` in `apps/ingest/.dev.vars` and `VITE_MAPBOX_TOKEN` in `apps/web/.env`. Leave `VITE_POSTHOG_KEY` empty unless you want analytics. Initialize local D1 and start both services:
 
 ```sh
 pnpm --filter ingest run migrate:local
@@ -60,7 +60,8 @@ Local environment files are ignored by Git. Keep credentials in these files or C
 
 | Environment variable | Required | Default | Local configuration     | Production configuration                | Purpose                                                                                                                           |
 | -------------------- | -------- | ------- | ----------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `AISSTREAM_API_KEY`  | Yes      | None    | `apps/ingest/.dev.vars` | Worker secret via `wrangler secret put` | Authenticates the AISStream subscription. Keep secret.                                                                            |
+| `OPENWATERS_API_KEY` | Yes      | None    | `apps/ingest/.dev.vars` | Worker secret via `wrangler secret put` | Authenticates the Open Waters subscription. Keep secret.                                                                          |
+| `OPENWATERS_CONTACT` | Yes      | None    | `apps/ingest/.dev.vars` | Worker secret via `wrangler secret put` | Contact email or URL sent in the `User-Agent`, as Open Waters requires.                                                           |
 | `LISTEN_SECONDS`     | No       | `600`   | `apps/ingest/.dev.vars` | `vars` in `apps/ingest/wrangler.jsonc`  | Listening window in seconds. Use a positive value that leaves time for storage work before the cron execution limit and next run. |
 
 The schedule is configured separately under `triggers.crons` in [apps/ingest/wrangler.jsonc](apps/ingest/wrangler.jsonc). The default is `0 * * * *` (hourly, UTC).
@@ -73,7 +74,7 @@ The schedule is configured separately under `triggers.crons` in [apps/ingest/wra
 | `VITE_POSTHOG_KEY`   | No                      | Unset; analytics disabled  | `apps/web/.env`     | `apps/web/.env.production` | Enables PostHog analytics and unhandled error/rejection capture when nonempty. |
 | `VITE_POSTHOG_HOST`  | No                      | `https://us.i.posthog.com` | `apps/web/.env`     | `apps/web/.env.production` | PostHog ingestion host; use the host for your project if analytics is enabled. |
 
-Vite embeds `VITE_*` values in the browser bundle at **build time**. These values are public: never put the AISStream key or private credentials in a `VITE_*` variable. Changing them requires rebuilding and redeploying the web app; deployed Worker runtime variables do not update the frontend. Vite also loads `.env` during production builds, so explicitly leave `VITE_POSTHOG_KEY` empty in `.env.production` to disable production analytics.
+Vite embeds `VITE_*` values in the browser bundle at **build time**. These values are public: never put the Open Waters token or private credentials in a `VITE_*` variable. Changing them requires rebuilding and redeploying the web app; deployed Worker runtime variables do not update the frontend. Vite also loads `.env` during production builds, so explicitly leave `VITE_POSTHOG_KEY` empty in `.env.production` to disable production analytics.
 
 ### Shared package (`packages/ais`)
 
@@ -93,7 +94,7 @@ Bindings are configured in the Wrangler files rather than environment files.
 
 ```mermaid
 flowchart LR
-  AIS[AISStream WebSocket] --> Ingest[Scheduled ingest Worker]
+  AIS[Open Waters WebSocket] --> Ingest[Scheduled ingest Worker]
   Ingest --> R2[R2: position tiles and manifest]
   Ingest --> D1[D1: vessel metadata]
   R2 --> API[Web Worker: Hono API]
@@ -102,11 +103,11 @@ flowchart LR
   Mapbox[Mapbox basemap] --> UI
 ```
 
-| Directory      | Responsibility                                                                                                            |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `apps/web`     | Vite/React UI, Mapbox, TanStack Query, and Hono Worker API. The same Worker serves frontend assets and `/api/*`.          |
-| `apps/ingest`  | Cron Worker that listens to AISStream, publishes R2 tiles, and syncs metadata to D1 with Drizzle ORM. Owns D1 migrations. |
-| `packages/ais` | Shared vessel schemas, database schema, types, ship classifications, and tile utilities.                                  |
+| Directory      | Responsibility                                                                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/web`     | Vite/React UI, Mapbox, TanStack Query, and Hono Worker API. The same Worker serves frontend assets and `/api/*`.                |
+| `apps/ingest`  | Cron Worker that listens to Open Waters AIS, publishes R2 tiles, and syncs metadata to D1 with Drizzle ORM. Owns D1 migrations. |
+| `packages/ais` | Shared vessel schemas, database schema, types, ship classifications, and tile utilities.                                        |
 
 R2 holds the current map snapshot in zoom-3 geographic tiles; D1 holds slow-changing vessel metadata. There is no position-history store. A run that receives no accepted AIS messages fails without replacing the previous snapshot. D1 sync failures are logged separately and do not prevent R2 publication.
 
@@ -165,10 +166,11 @@ This applies `apps/ingest/migrations/` to remote D1. Deploying code does **not**
 ### 4. Configure the ingest secret and listening window
 
 ```sh
-pnpm --filter ingest exec wrangler secret put AISSTREAM_API_KEY
+pnpm --filter ingest exec wrangler secret put OPENWATERS_API_KEY
+pnpm --filter ingest exec wrangler secret put OPENWATERS_CONTACT
 ```
 
-Paste your AISStream key at the prompt. If the Worker does not exist yet, accept Wrangler's offer to create it, then deploy its code in step 6. The command uses the Worker name in the ingest config. Keep `LISTEN_SECONDS` at `600` in that config's `vars` unless you want a different listening window. Local `.dev.vars` values are not uploaded automatically. See [Cloudflare's secrets guide](https://developers.cloudflare.com/workers/configuration/secrets/) for secret management.
+Paste your Open Waters token, then a contact email or URL, at the prompts. If the Worker does not exist yet, accept Wrangler's offer to create it, then deploy its code in step 6. The command uses the Worker name in the ingest config. Keep `LISTEN_SECONDS` at `600` in that config's `vars` unless you want a different listening window. Local `.dev.vars` values are not uploaded automatically. See [Cloudflare's secrets guide](https://developers.cloudflare.com/workers/configuration/secrets/) for secret management.
 
 ### 5. Configure the production frontend
 
@@ -226,7 +228,7 @@ After a successful run, `/api/status` returns a non-null timestamp that advances
 | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Map unavailable or basemap fails to load              | Set `VITE_MAPBOX_TOKEN`, check Mapbox URL restrictions, and restart Vite or rebuild/redeploy production. Runtime variables cannot change the built frontend.                                  |
 | Map loads but there are no vessels                    | Check `/api/status`. A null timestamp means no snapshot exists. Trigger local ingestion, or wait for the deployed cron and listening window to finish. Check ingest logs for upstream errors. |
-| Ingestion reports no AIS messages                     | Check the AISStream key and upstream connectivity. The previous snapshot is preserved; its timestamp does not advance.                                                                        |
+| Ingestion reports no AIS messages                     | Check the Open Waters token and upstream connectivity. The previous snapshot is preserved; its timestamp does not advance.                                                                    |
 | Search or details fail while positions work           | Apply D1 migrations and check for `d1 sync failed` in ingest logs. R2 publication can succeed even when D1 sync fails.                                                                        |
 | Local ingest finishes but the UI has no data          | Check both apps' bucket names and database IDs, and the Vite persistence path pointing at ingest's local state.                                                                               |
 | Local D1 tables disappear after configuration changes | Local state is keyed by database ID. Rerun `pnpm --filter ingest run migrate:local` and ingest again.                                                                                         |
@@ -260,4 +262,4 @@ pnpm format:check
 
 Mariner's source code is available under the [MIT License](LICENSE).
 
-AISStream supplies vessel data, Mapbox supplies the basemap, and PostHog is optional for analytics. Their services, data, and usage terms are separate from the source-code license. Use your own credentials and review each provider's terms for your deployment.
+Open Waters AIS supplies vessel data from several sources, each with its own terms and required credit, Mapbox supplies the basemap, and PostHog is optional for analytics. Their services, data, and usage terms are separate from the source-code license. Use your own credentials and review each provider's terms for your deployment.
