@@ -6,9 +6,12 @@
   "observability": {
     "enabled": true,
   },
+  // Ingest is offline. To resume, restore "0 * * * *" (hourly). An empty list removes the deployed schedule; omitting it would not.
   "triggers": {
-    "crons": ["0 * * * *"],
+    "crons": [],
   },
+  "workers_dev": false,
+  "preview_urls": false,
   "r2_buckets": [
     {
       "binding": "VESSELS",

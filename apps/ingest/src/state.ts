@@ -1,6 +1,4 @@
-import { VESSEL_FIELDS as F, type VesselRecord } from '@mariner/ais';
-
-const EXPIRY_SECONDS = 24 * 60 * 60;
+import { VESSEL_FIELDS as F, type VesselRecord, type VesselSources } from '@mariner/ais';
 
 export interface StaticInfo {
   name?: string;
@@ -15,6 +13,17 @@ export interface StaticInfo {
   eta?: number;
 }
 
+/** Other types, such as base stations and aids to navigation, are not vessels. */
+const MESSAGE_TYPES = new Set([
+  'PositionReport',
+  'StandardClassBPositionReport',
+  'ExtendedClassBPositionReport',
+  'ShipStaticData',
+  'StaticDataReport',
+]);
+/** aisstream.io has no published reuse terms, so its records are not stored. */
+const EXCLUDED_SOURCE = 'aisstream';
+
 const THIRTY_DAYS = 30 * 24 * 60 * 60;
 const SIX_MONTHS = 183 * 24 * 60 * 60;
 const MAX_LENGTH = 500;
@@ -22,7 +31,7 @@ const MAX_BEAM = 80;
 
 const obj = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;
-/** AISStream sets Valid to false when a decoded message failed validation. */
+/** The decoder sets Valid to false when a decoded message failed validation. */
 const validPart = (value: unknown) => {
   const part = obj(value);
   return part?.Valid === false ? undefined : part;
@@ -97,40 +106,52 @@ export const isValidMmsi = (mmsi: number) => Number.isInteger(mmsi) && mmsi >= 1
 export class VesselState {
   readonly vessels = new Map<number, VesselRecord>();
   readonly statics = new Map<number, StaticInfo>();
+  /** Feed name per MMSI, e.g. `aishub`, or `station` and `udp` for volunteer receivers. */
+  readonly positionSources = new Map<number, string>();
+  readonly staticSources = new Map<number, string>();
   /** First and last message time (epoch s) per MMSI seen this run. */
   readonly seen = new Map<number, { first: number; last: number }>();
   messageCount = 0;
 
-  load(records: Iterable<VesselRecord>) {
+  load(records: Iterable<VesselRecord>, sources?: VesselSources) {
     for (const record of records) if (isValidMmsi(record[F.mmsi])) this.vessels.set(record[F.mmsi], record);
+    for (const [mmsi, source] of Object.entries(sources?.position ?? {})) this.positionSources.set(Number(mmsi), source);
+    for (const [mmsi, source] of Object.entries(sources?.static ?? {})) this.staticSources.set(Number(mmsi), source);
   }
 
-  ingest(raw: string) {
-    let frame: Record<string, unknown> | undefined;
-    try {
-      frame = obj(JSON.parse(raw));
-    } catch {
-      return;
-    }
-    const type = frame?.MessageType;
-    const meta = obj(frame?.MetaData);
-    const body = obj(obj(frame?.Message)?.[String(type)]);
-    const mmsi = num(meta?.MMSI);
+  sources(): VesselSources {
+    return { position: Object.fromEntries(this.positionSources), static: Object.fromEntries(this.staticSources) };
+  }
+
+  /** Takes one `event` frame from the Open Waters v1 stream. */
+  ingest(frame: Record<string, unknown>) {
+    const type = frame.msg_type;
+    const body = obj(frame.message);
+    const mmsi = num(frame.mmsi);
+    if (typeof type !== 'string' || !MESSAGE_TYPES.has(type)) return;
     if (!body || mmsi === null || !isValidMmsi(mmsi) || body.Valid === false) return;
+    // Volunteer sources look like `station:<id>`; only the kind matters for credit.
+    const source = typeof frame.source === 'string' ? frame.source.split(':', 1)[0]! : 'unknown';
+    if (source === EXCLUDED_SOURCE) return;
     this.messageCount++;
     const now = Math.floor(Date.now() / 1000);
+    // Replayed and aggregated reports arrive late, so use when they were transmitted.
+    const sentAt = Math.min(now, Math.floor(Date.parse(String(frame.time)) / 1000) || now);
     const seen = this.seen.get(mmsi);
-    if (seen) seen.last = now;
-    else this.seen.set(mmsi, { first: now, last: now });
+    if (seen) {
+      seen.first = Math.min(seen.first, sentAt);
+      seen.last = Math.max(seen.last, sentAt);
+    } else this.seen.set(mmsi, { first: sentAt, last: sentAt });
 
     switch (type) {
       case 'PositionReport':
       case 'StandardClassBPositionReport':
       case 'ExtendedClassBPositionReport': {
-        const lat = num(body.Latitude ?? meta?.latitude);
-        const lng = num(body.Longitude ?? meta?.longitude);
+        const lat = num(body.Latitude);
+        const lng = num(body.Longitude);
         if (lat === null || lng === null || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
         const prev = this.vessels.get(mmsi);
+        if (prev && prev[F.seenAt] > sentAt) return;
         const heading = num(body.TrueHeading);
         const sog = num(body.Sog);
         const cog = num(body.Cog);
@@ -142,15 +163,16 @@ export class VesselState {
           cog !== null && cog < 360 ? cog : null,
           heading !== null && heading < 360 ? heading : null,
           num(body.NavigationalStatus),
-          prev?.[F.name] || cleanText(body.Name ?? meta?.ShipName) || '',
+          prev?.[F.name] || cleanText(body.Name) || '',
           prev?.[F.shipType] ?? (type === 'ExtendedClassBPositionReport' ? (validShipType(body.Type) ?? null) : null),
           prev?.[F.length] ?? (type === 'ExtendedClassBPositionReport' ? (dimensionLength(body.Dimension) ?? null) : null),
-          now,
+          sentAt,
         ]);
+        this.positionSources.set(mmsi, source);
         break;
       }
       case 'ShipStaticData':
-        this.mergeStatic(mmsi, {
+        this.mergeStatic(mmsi, source, {
           name: cleanText(body.Name),
           shipType: validShipType(body.Type),
           length: dimensionLength(body.Dimension),
@@ -165,7 +187,7 @@ export class VesselState {
       case 'StaticDataReport': {
         const a = validPart(body.ReportA);
         const b = validPart(body.ReportB);
-        this.mergeStatic(mmsi, {
+        this.mergeStatic(mmsi, source, {
           name: cleanText(a?.Name),
           shipType: validShipType(b?.ShipType),
           length: dimensionLength(b?.Dimension),
@@ -178,21 +200,19 @@ export class VesselState {
   }
 
   /** Class B reports arrive as separate A/B parts, so merge instead of replacing. */
-  private mergeStatic(mmsi: number, info: StaticInfo) {
+  private mergeStatic(mmsi: number, source: string, info: StaticInfo) {
+    this.staticSources.set(mmsi, source);
     this.statics.set(mmsi, { ...this.statics.get(mmsi), ...defined(info) });
   }
 
-  /** Applies static info, drops stale vessels, and returns the final records. */
-  finalize(now = Math.floor(Date.now() / 1000)) {
+  /** Applies static info and returns the final records. Vessels never expire, so each keeps its last known position. */
+  finalize() {
     for (const [mmsi, info] of this.statics) {
       const record = this.vessels.get(mmsi);
       if (!record) continue;
       if (info.name) record[F.name] = info.name;
       if (info.shipType !== undefined) record[F.shipType] = info.shipType;
       if (info.length !== undefined) record[F.length] = info.length;
-    }
-    for (const [mmsi, record] of this.vessels) {
-      if (now - record[F.seenAt] > EXPIRY_SECONDS) this.vessels.delete(mmsi);
     }
     return [...this.vessels.values()];
   }

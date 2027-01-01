@@ -1,45 +1,35 @@
 import type { VesselState } from './state';
 
-const URL = 'https://stream.aisstream.io/v0/stream';
-const MESSAGE_TYPES = [
-  'PositionReport',
-  'StandardClassBPositionReport',
-  'ExtendedClassBPositionReport',
-  'ShipStaticData',
-  'StaticDataReport',
-];
+const URL = 'https://ais.openwaters.io/v1/stream';
+
+type Credentials = Pick<Env, 'OPENWATERS_API_KEY' | 'OPENWATERS_CONTACT'>;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function connect(apiKey: string): Promise<WebSocket> {
-  const response = await fetch(URL, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Extensions': 'permessage-deflate' } });
+async function connect(env: Credentials): Promise<WebSocket> {
+  const response = await fetch(URL, {
+    headers: {
+      Upgrade: 'websocket',
+      Authorization: `Bearer ${env.OPENWATERS_API_KEY}`,
+      // Open Waters requires an app name, version, and contact.
+      'User-Agent': `mariner/1.0 (${env.OPENWATERS_CONTACT})`,
+    },
+  });
   const ws = response.webSocket;
   if (!ws) throw new Error(`WebSocket upgrade failed (${response.status})`);
   ws.binaryType = 'arraybuffer';
   ws.accept();
-  // Must arrive within 3s of connecting.
-  ws.send(
-    JSON.stringify({
-      APIKey: apiKey,
-      BoundingBoxes: [
-        [
-          [-90, -180],
-          [90, 180],
-        ],
-      ],
-      FilterMessageTypes: MESSAGE_TYPES,
-    }),
-  );
+  // No bbox means worldwide. The snapshot replays each vessel's last known state before live events.
+  ws.send(JSON.stringify({ type: 'subscribe', snapshot: true }));
   return ws;
 }
 
 /** Streams AIS messages into `state` until `deadline` (epoch ms), reconnecting with backoff. */
-export async function listen(apiKey: string, state: VesselState, deadline: number) {
+export async function listen(env: Credentials, state: VesselState, deadline: number) {
   let attempt = 0;
   while (Date.now() < deadline) {
     try {
-      const ws = await connect(apiKey);
-      attempt = 0;
+      const ws = await connect(env);
       console.log('connected, subscription sent');
       const progress = setInterval(
         () =>
@@ -56,7 +46,21 @@ export async function listen(apiKey: string, state: VesselState, deadline: numbe
         };
         ws.addEventListener('message', (event) => {
           const data = event.data;
-          state.ingest(typeof data === 'string' ? data : new TextDecoder().decode(data as ArrayBuffer));
+          let frame: Record<string, unknown>;
+          try {
+            frame = JSON.parse(typeof data === 'string' ? data : new TextDecoder().decode(data as ArrayBuffer));
+          } catch {
+            return;
+          }
+          if (frame.type === 'event') {
+            // Only real data resets the backoff: a rejected token still connects, and fast retries earn a ban.
+            attempt = 0;
+            state.ingest(frame);
+          } else if (frame.type === 'error') {
+            console.error(`stream refused: ${String(frame.error)}`);
+          } else if (frame.type === 'welcome') {
+            console.log('welcome', JSON.stringify({ role: frame.role, limits: frame.limits, allowances: frame.allowances }));
+          }
         });
         ws.addEventListener('close', (event) => {
           if (Date.now() < deadline) console.warn(`socket closed early: ${event.code} ${event.reason}`);

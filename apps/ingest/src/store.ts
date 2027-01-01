@@ -1,11 +1,14 @@
 import {
   MANIFEST_KEY,
+  SOURCES_KEY,
   manifestSchema,
   tileKeyForPoint,
   tileObjectKey,
   vesselRecordSchema,
+  vesselSourcesSchema,
   type Manifest,
   type VesselRecord,
+  type VesselSources,
 } from '@mariner/ais';
 import { z } from 'zod';
 
@@ -16,7 +19,7 @@ async function readJson(bucket: R2Bucket, key: string) {
   return object ? object.json() : undefined;
 }
 
-export async function loadPrevious(bucket: R2Bucket): Promise<{ manifest?: Manifest; records: VesselRecord[] }> {
+export async function loadPrevious(bucket: R2Bucket): Promise<{ manifest?: Manifest; records: VesselRecord[]; sources?: VesselSources }> {
   const parsed = manifestSchema.safeParse(await readJson(bucket, MANIFEST_KEY));
   if (!parsed.success) return { records: [] };
   const tiles = await Promise.all(
@@ -25,12 +28,14 @@ export async function loadPrevious(bucket: R2Bucket): Promise<{ manifest?: Manif
       return result.success ? result.data : [];
     }),
   );
-  return { manifest: parsed.data, records: tiles.flat() };
+  const sources = vesselSourcesSchema.safeParse(await readJson(bucket, SOURCES_KEY));
+  return { manifest: parsed.data, records: tiles.flat(), sources: sources.data };
 }
 
 export async function flush(
   bucket: R2Bucket,
   records: VesselRecord[],
+  sources: VesselSources,
   meta: Pick<Manifest, 'runId' | 'messageCount' | 'windowSec'>,
   previous?: Manifest,
 ) {
@@ -47,6 +52,8 @@ export async function flush(
       bucket.put(tileObjectKey(tile), JSON.stringify(list), { httpMetadata: { contentType: 'application/json' } }),
     ),
   );
+
+  await bucket.put(SOURCES_KEY, JSON.stringify(sources), { httpMetadata: { contentType: 'application/json' } });
 
   const manifest: Manifest = {
     ...meta,

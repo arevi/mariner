@@ -11,19 +11,20 @@ async function run(env: Env) {
 
   const previous = await loadPrevious(env.VESSELS);
   const state = new VesselState();
-  state.load(previous.records);
+  state.load(previous.records, previous.sources);
   console.log(`loaded ${previous.records.length} vessels from previous run (${Date.now() - startedAt}ms)`);
 
-  await listen(env.AISSTREAM_API_KEY, state, deadline);
+  await listen(env, state, deadline);
 
   // Writing now would stamp a fresh updatedAt on stale data (bad API key, upstream outage).
   if (state.messageCount === 0) throw new Error('no AIS messages received; leaving previous snapshot untouched');
 
   const records = state.finalize();
-  console.log(`listen done: ${state.messageCount} messages, ${records.length} vessels after expiry; writing to R2`);
+  console.log(`listen done: ${state.messageCount} messages, ${records.length} vessels; writing to R2`);
   const manifest = await flush(
     env.VESSELS,
     records,
+    state.sources(),
     { runId: crypto.randomUUID(), messageCount: state.messageCount, windowSec },
     previous.manifest,
   );

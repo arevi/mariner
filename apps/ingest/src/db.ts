@@ -1,14 +1,12 @@
 import { VESSEL_FIELDS as F, vessels, type NewVesselRow, type VesselRow } from '@mariner/ais';
-import { eq, gt, lt, or, sql } from 'drizzle-orm';
+import { eq, gt } from 'drizzle-orm';
 import type { BatchItem } from 'drizzle-orm/batch';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
 import type { VesselState } from './state';
 
 type Db = DrizzleD1Database;
 
-const PRUNE_AFTER_SECONDS = 30 * 24 * 60 * 60;
-// Each write also rewrites the table's indexes. last_seen only needs to stay far enough ahead of the prune cutoff
-// that active vessels survive; the tiles carry the precise time. Keep this well under PRUNE_AFTER_SECONDS.
+// Each write also rewrites the table's indexes, so last_seen is refreshed rarely; the tiles carry the precise time.
 const LAST_SEEN_REFRESH_SECONDS = 7 * 24 * 60 * 60;
 // D1 allows 100 bound parameters per statement; 13 columns per row.
 const ROWS_PER_STATEMENT = 7;
@@ -112,13 +110,6 @@ export async function writeVessels(db: Db, { inserts, updates }: ReturnType<type
   }
 }
 
-export async function pruneVessels(db: Db, now: number) {
-  // Also clears junk MMSIs written before they were filtered at ingest.
-  await db
-    .delete(vessels)
-    .where(or(lt(vessels.lastSeen, now - PRUNE_AFTER_SECONDS), lt(vessels.mmsi, 100_000_000), sql`${vessels.mmsi} > 999999999`));
-}
-
 export async function syncVessels(d1: D1Database, state: VesselState, now = Math.floor(Date.now() / 1000)) {
   const db = drizzle(d1);
   const found = new Set<number>();
@@ -146,6 +137,5 @@ export async function syncVessels(d1: D1Database, state: VesselState, now = Math
     await write(diffVessels(state, added.slice(i, i + WRITE_CHUNK_SIZE), new Map(), now));
   }
 
-  await pruneVessels(db, now);
   return { seen: state.seen.size, existing: existingCount, written };
 }

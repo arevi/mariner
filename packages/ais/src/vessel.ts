@@ -35,6 +35,16 @@ export interface DataStatus {
 }
 
 export const MANIFEST_KEY = 'vessels/v1/manifest.json';
+/** Which feed each vessel's data came from, kept so records can be credited and licensed per source. */
+export const SOURCES_KEY = 'vessels/v1/sources.json';
+
+export const vesselSourcesSchema = z.object({
+  position: z.record(z.string(), z.string()),
+  static: z.record(z.string(), z.string()),
+});
+
+export type VesselSources = z.infer<typeof vesselSourcesSchema>;
+
 export const tileObjectKey = (tile: string) => `vessels/v1/tiles/${tile}.json`;
 
 export const VESSEL_FIELDS = {

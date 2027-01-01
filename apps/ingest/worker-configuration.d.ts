@@ -4,7 +4,8 @@
 interface __BaseEnv_Env {
 	VESSELS: R2Bucket;
 	DB: D1Database;
-	AISSTREAM_API_KEY: string;
+	OPENWATERS_API_KEY: string;
+	OPENWATERS_CONTACT: string;
 	LISTEN_SECONDS: string;
 }
 declare namespace Cloudflare {
@@ -18,7 +19,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "AISSTREAM_API_KEY" | "LISTEN_SECONDS">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "OPENWATERS_API_KEY" | "OPENWATERS_CONTACT" | "LISTEN_SECONDS">> {}
 }
 declare module "*.txt" {
 	const value: string;
